@@ -12,8 +12,10 @@
 5. В Discord Developer Portal включи **Server Members Intent** и **Message Content Intent**.
 6. Запусти `npm start`.
 
-## RCON whitelist и /zwl
-- Slash-команда `/zwl add nick:<ник>` добавляет Java-ник через RCON командой `config.json` → `rcon.command_template` (по умолчанию `zwl add {nick}`).
+## Команды и RCON whitelist
+- Имена prefix-команд, slash-команд и подкоманд whitelist настраиваются в `config.json` → `commands`.
+- Slash-команда добавления использует `commands.slash.whitelist` и `commands.whitelist_subcommands.add`, а RCON-команда берётся из `rcon.command_template` (по умолчанию `zwl add {nick}`).
+- При снятии последней роли проходки бот автоматически выполняет `rcon.remove_command_template`, а ник навсегда сохраняется за Discord ID. После продления тот же пользователь сможет вернуть свой ник.
 - Пароль считывается из `.env` по имени `rcon.password_env` (сейчас `RCON_PASSWORD`). Не публикуй `.env`.
 - Команда ограничена пользователями из `discord.panel_admin_ids`; ник проверяется до отправки RCON-команды.
 - Для личных сообщений включи **Direct Messages** и **Message Content** intents, а для обнаружения ролей — **Server Members Intent** в Discord Developer Portal.
@@ -37,6 +39,7 @@
 ## Примечания
 - Бот автоматически добавляет ник из заявки через RCON, если `rcon.auto_whitelist` включён. Для ручного добавления администратором доступна команда `/zwl add nick:<ник>`.
 - Не публикуй `.env` и не отправляй токен другим людям.
+- При потере последней роли проходки бот снимает игрока с whitelist через RCON. История связи Discord ID и Minecraft ника хранится в `data/requests.json`, поэтому после повторной выдачи проходки прежний владелец может использовать свой ник.
 
 ## Правила проекта
 - Текст правил хранится в `rules.js` (`RULES`). Нумерация разделов и пунктов проставляется автоматически при сборке embeds, поэтому при добавлении пунктов вручную нумерацию править не нужно.

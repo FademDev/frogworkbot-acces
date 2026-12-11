@@ -1,10 +1,25 @@
 {
   "bot": {
     "prefix": "!",
-    "panel_command": "панель",
-    "rules_command": "правила",
     "language": "ru",
     "log_level": "info"
+  },
+  "commands": {
+    "prefix": {
+      "panel": "панель",
+      "rules": "правила"
+    },
+    "slash": {
+      "panel": "панель",
+      "rules": "правила",
+      "whitelist": "zwl"
+    },
+    "whitelist_subcommands": {
+      "add": "add",
+      "remove": "remove",
+      "test": "test",
+      "compare": "compare"
+    }
   },
   "discord": {
     "guild_id": "1545917905198252142",
@@ -222,7 +237,7 @@
     "role_gained_title": "Участник получил роль проходки",
     "role_gained_description": "✅ Участник {user_mention} получил роль проходки.\n\n**Discord ID:** `{user_id}`\n**Имя:** {display_name}\n**Роль:** {role_names}\n\nБот отправил ему в личные сообщения просьбу ввести Minecraft Java-ник; ник будет проверен существующей проверкой.",
     "role_lost_title": "Участник потерял все роли проходки",
-    "role_lost_description": "🚨 Участник {user_mention} потерял все роли проходки.\n\n**Discord ID:** `{user_id}`\n**Имя:** {display_name}\n**Снятые роли:** {role_names}\n\nЕсли игрок уже добавлен, удалите его из Minecraft whitelist и нажмите кнопку ниже.",
+    "role_lost_description": "🚨 Участник {user_mention} потерял все роли проходки.\n\n**Discord ID:** `{user_id}`\n**Имя:** {display_name}\n**Снятые роли:** {role_names}\n**Minecraft ник:** `{minecraft_nick}`\n**Результат удаления:** {removal_status}\n**Ответ сервера:** `{removal_response}`\n\nЕсли автоматическое удаление не сработало, удалите ник вручную и нажмите кнопку ниже.",
     "role_removed_title": "Удаление из whitelist подтверждено",
     "role_removed_description": "✅ {admin_mention} подтвердил: игрок {user_mention} удалён из Minecraft whitelist.",
     "role_alert_not_found": "Это уведомление больше не найдено.",
@@ -236,7 +251,7 @@
     "nickname_invalid_format": "❌ Ник `{nickname}` имеет неправильный формат. Разрешены латинские буквы, цифры и _. Длина — от 3 до 16 символов. Попробуй ещё раз.",
     "nickname_profile_not_found": "Этот ник не прошёл проверку. Проверь написание и попробуй ещё раз.",
     "nickname_check_failed": "Не удалось проверить формат ника. Попробуй ещё раз.",
-    "nickname_already_used": "Этот Minecraft-ник уже указан в другой заявке. Обратись к администратору, если это ошибка.",
+    "nickname_already_used": "Этот Minecraft-ник уже закреплён за другим Discord ID. Обратись к администратору, если это ошибка.",
     "request_created": "✅ Ник `{minecraft_nick}` принят! Заявка отправлена администраторам.",
     "request_already_exists": "ℹ️ Для тебя уже существует активная заявка. Повторно отправлять её не нужно.",
     "admin_request_title": "Заявка на добавление в Minecraft whitelist",

@@ -23,6 +23,13 @@ let store = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
 if (!Array.isArray(store.requests)) store.requests = [];
 if (!store.sessions || typeof store.sessions !== 'object') store.sessions = {};
 if (!Array.isArray(store.roleAlerts)) store.roleAlerts = [];
+if (!store.nicknameByDiscordId || typeof store.nicknameByDiscordId !== 'object') store.nicknameByDiscordId = {};
+for (const request of store.requests) {
+  if (request.userId && request.minecraftNick && !store.nicknameByDiscordId[String(request.userId)]) {
+    store.nicknameByDiscordId[String(request.userId)] = String(request.minecraftNick);
+  }
+  if (request.accessRevoked === undefined) request.accessRevoked = false;
+}
 if (!store.cooldowns || typeof store.cooldowns !== 'object') store.cooldowns = {};
 // Анонимные голосования: голоса хранятся как хэши от user id + соль голосования,
 // чтобы даже при ручном просмотре data/requests.json нельзя было узнать, кто как голосовал.
@@ -55,6 +62,8 @@ const isPanelAdmin = id => ids(config.discord?.panel_admin_ids).includes(String(
 const isAdmin = id => ids(config.discord?.admin_ids).includes(String(id));
 const isGuild = guildId => String(guildId) === String(config.discord?.guild_id);
 const accessRoles = ids(config.discord?.access_role_ids);
+const commandName = (group, key, fallback) => String(config.commands?.[group]?.[key] || fallback).trim().toLowerCase().replace(/\s+/g, '-');
+const whitelistSubcommand = (key, fallback) => commandName('whitelist_subcommands', key, fallback);
 const makeId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const accessLabel = type => config.access_types?.[type]?.label || (type === 'paid' ? 'Платная' : 'Бесплатная');
 function embed(title, description, color = config.colors?.primary || '#5865F2') {
@@ -171,7 +180,8 @@ async function notifyAdminsManualReview(req, reason, rconResponse) {
 
 async function createRequest({ userId, minecraftNick, type, reason = '', source = 'role', createdBy = null }) {
   const req = { id: makeId(), userId: String(userId), minecraftNick, type, reason, source, createdBy,
-    status: 'PENDING_WHITELIST', createdAt: new Date().toISOString(), completedAt: null, completedBy: null, adminMessages: [] };
+    status: 'PENDING_WHITELIST', accessRevoked: false, createdAt: new Date().toISOString(), completedAt: null, completedBy: null, adminMessages: [] };
+  rememberNickname(userId, minecraftNick);
   store.requests.push(req);
   await saveStore();
 
@@ -294,9 +304,14 @@ async function handleNicknameMessage(message) {
     return true;
   }
   const normalized = nick;
-  if (config.flow?.prevent_duplicate_minecraft_nick && store.requests.some(r => r.minecraftNick.toLowerCase() === normalized.toLowerCase() && ['PENDING_WHITELIST', 'COMPLETED', 'PENDING_REVIEW'].includes(r.status))) {
-    await dmUser(message.author, text('nickname_already_used', 'Этот Minecraft-ник уже указан в другой заявке. Обратись к администратору, если это ошибка.'));
-    return true;
+  if (config.flow?.prevent_duplicate_minecraft_nick) {
+    const ownerId = getNicknameOwner(normalized);
+    const activeOwner = store.requests.find(r => r.minecraftNick.toLowerCase() === normalized.toLowerCase() &&
+      ['PENDING_WHITELIST', 'PENDING_REVIEW', 'COMPLETED'].includes(r.status) && r.accessRevoked !== true)?.userId;
+    if ((ownerId || activeOwner) && String(ownerId || activeOwner) !== String(message.author.id)) {
+      await dmUser(message.author, text('nickname_already_used', 'Этот Minecraft-ник уже закреплён за другим Discord ID. Обратись к администратору, если это ошибка.'));
+      return true;
+    }
   }
   await clearSession(message.author.id);
   try {
@@ -380,8 +395,25 @@ async function executeWhitelistRemove(nick) {
   const rcon = await sendRconCommand(command);
   if (!rcon.ok) return { success: false, response: rcon.response, error: rcon.error, code: rcon.code, command, port: rcon.port };
   const lower = String(rcon.response || '').toLowerCase();
-  const removed = lower.includes('removed') || lower.includes('удал');
+  const removed = lower.includes('removed') || lower.includes('удал') || lower.includes('not whitelisted') || lower.includes('не найден');
   return { success: removed, response: rcon.response, error: removed ? null : 'not_removed', code: removed ? 'ok' : 'server_rejected', command, port: rcon.port };
+}
+
+async function revokeMemberAccess(userId) {
+  const requests = store.requests.filter(r => r.userId === String(userId) && r.status === 'COMPLETED' && r.accessRevoked !== true);
+  const nick = requests.at(-1)?.minecraftNick || store.nicknameByDiscordId[String(userId)];
+  if (!nick) return { success: true, skipped: true, reason: 'nickname_not_found' };
+
+  const result = await executeWhitelistRemove(nick);
+  if (result.success) {
+    for (const request of requests) {
+      request.accessRevoked = true;
+      request.revokedAt = new Date().toISOString();
+      request.revokedBy = 'auto-role-removal';
+    }
+    await saveStore();
+  }
+  return { ...result, nick };
 }
 function panelEmbed(userId = null) {
   const owner = userId ? `\n\n*Панель вызвана <@${userId}>. Её видит только этот администратор.*` : '';
@@ -438,8 +470,17 @@ function denyIfNotPanelAdmin(interaction) {
 
 function getPassStatus(userId) {
   const requests = store.requests.filter(r => r.userId === String(userId));
-  if (requests.some(r => r.status === 'COMPLETED')) return true;
-  return false;
+  return requests.some(r => r.status === 'COMPLETED' && r.accessRevoked !== true);
+}
+
+function getNicknameOwner(nick) {
+  const normalized = String(nick).toLowerCase();
+  const owner = Object.entries(store.nicknameByDiscordId).find(([, value]) => String(value).toLowerCase() === normalized);
+  return owner?.[0] || null;
+}
+
+function rememberNickname(userId, nick) {
+  store.nicknameByDiscordId[String(userId)] = String(nick);
 }
 
 // ------------------------------- RCON / whitelist -------------------------------
@@ -1099,7 +1140,7 @@ async function bulkStartMissingPassFlows(interaction) {
   }));
 }
 
-async function notifyRoleAdmins(member, eventType, roleNames) {
+async function notifyRoleAdmins(member, eventType, roleNames, removal = null) {
   const alertId = makeId();
   const gained = eventType === 'gained';
   const titleKey = gained ? 'role_gained_title' : 'role_lost_title';
@@ -1108,18 +1149,25 @@ async function notifyRoleAdmins(member, eventType, roleNames) {
     ? 'Участник {user_mention} получил роль проходки: {role_names}.'
     : 'Участник {user_mention} потерял все роли проходки ({role_names}). Проверьте и удалите его из Minecraft whitelist.'), {
     user_mention: `<@${member.id}>`, user_id: member.id, username: member.user.username,
-    display_name: member.displayName, role_names: roleNames.join(', '), alert_id: alertId
+    display_name: member.displayName, role_names: roleNames.join(', '), alert_id: alertId,
+    minecraft_nick: removal?.nick || store.nicknameByDiscordId[String(member.id)] || 'не найден',
+    removal_status: removal?.skipped ? 'ник не найден' : removal?.success ? 'удалён автоматически' : 'не удалось удалить автоматически',
+    removal_response: removal?.response || removal?.error || '—'
   });
   const messageEmbed = embed(text(titleKey, gained ? 'Получена роль проходки' : 'Участник потерял проходку'), body,
     gained ? (config.colors?.success || '#57F287') : (config.colors?.error || '#ED4245'));
-  const alert = { id: alertId, userId: String(member.id), type: eventType, status: gained ? 'NOTIFIED' : 'PENDING_REMOVAL',
-    createdAt: new Date().toISOString(), completedAt: null, completedBy: null, adminMessages: [] };
+  const alert = { id: alertId, userId: String(member.id), type: eventType,
+    status: gained ? 'NOTIFIED' : (removal?.success || removal?.skipped ? 'REMOVED' : 'PENDING_REMOVAL'),
+    minecraftNick: removal?.nick || store.nicknameByDiscordId[String(member.id)] || null,
+    removalResult: removal || null, createdAt: new Date().toISOString(),
+    completedAt: removal?.success || removal?.skipped ? new Date().toISOString() : null,
+    completedBy: removal?.success || removal?.skipped ? 'auto-role-removal' : null, adminMessages: [] };
   store.roleAlerts.push(alert);
   await saveStore();
   for (const adminId of ids(config.discord?.admin_ids)) {
     try {
       const user = await client.users.fetch(adminId);
-      const components = gained ? [] : [buttonRow(
+      const components = gained || alert.status === 'REMOVED' ? [] : [buttonRow(
         `role_removed:${alertId}`, config.buttons?.confirm_removed?.label || 'Я удалил',
         config.buttons?.confirm_removed?.emoji || '✅', ButtonStyle.Danger
       )];
@@ -1139,6 +1187,11 @@ async function confirmRoleRemoved(interaction, alertId) {
   alert.status = 'REMOVED';
   alert.completedBy = interaction.user.id;
   alert.completedAt = new Date().toISOString();
+  for (const request of store.requests.filter(r => r.userId === alert.userId && r.status === 'COMPLETED' && r.accessRevoked !== true)) {
+    request.accessRevoked = true;
+    request.revokedAt = alert.completedAt;
+    request.revokedBy = interaction.user.id;
+  }
   await saveStore();
   const body = replace(text('role_removed_description', '✅ {admin_mention} подтвердил: игрок {user_mention} удалён из Minecraft whitelist.'), {
     admin_mention: `<@${interaction.user.id}>`, user_mention: `<@${alert.userId}>`, user_id: alert.userId
@@ -1305,7 +1358,8 @@ async function completeRequest(interaction, requestId) {
   if (req.status === 'COMPLETED') return interaction.reply({ content: replace(text('request_already_completed'), { admin_mention: `<@${req.completedBy}>` }), ephemeral: true });
   if (!['PENDING_WHITELIST', 'PENDING_REVIEW'].includes(req.status)) return interaction.reply({ content: 'Эта заявка больше не ожидает подтверждения.', ephemeral: true });
   // Synchronous status change before any awaits prevents two button clicks completing the same request.
-  req.status = 'COMPLETED'; req.completedBy = interaction.user.id; req.completedAt = new Date().toISOString();
+  req.status = 'COMPLETED'; req.accessRevoked = false; req.completedBy = interaction.user.id; req.completedAt = new Date().toISOString();
+  rememberNickname(req.userId, req.minecraftNick);
   await saveStore();
   const body = replace(text('request_completed_description'), { admin_mention: `<@${interaction.user.id}>`, user_mention: `<@${req.userId}>`, minecraft_nick: req.minecraftNick, access_type: accessLabel(req.type), request_id: req.id });
   const doneEmbed = embed(text('request_completed_title', 'Игрок добавлен в вайтлист'), body, config.colors?.success || '#57F287');
@@ -1512,7 +1566,7 @@ async function registerRulesSlash() {
   try {
     const guild = await client.guilds.fetch(guildId);
     const existing = await guild.commands.fetch();
-    const name = 'правила';
+    const name = commandName('slash', 'rules', 'правила');
     const payload = { name, description: 'Показать правила проекта (видно только тебе)' };
     const command = existing.find(c => c.name === name);
     if (command) await command.edit(payload);
@@ -1527,7 +1581,7 @@ async function registerRulesSlash() {
 // Discord допускает латиницу в нижнем регистре, цифры и дефис, поэтому кириллица
 // допустима как есть, а пробелы приходится отбрасывать.
 function panelCommandName() {
-  const raw = String(config.bot?.panel_command || 'панель').trim().toLowerCase().replace(/\s+/g, '-');
+  const raw = commandName('slash', 'panel', 'панель');
   return /^[a-zа-яё0-9-]{1,32}$/u.test(raw) ? raw : 'панель';
 }
 
@@ -1567,13 +1621,13 @@ async function registerPanelSlash() {
 async function handleZwlSlash(interaction) {
   if (!isPanelAdmin(interaction.user.id)) return interaction.reply({ content: 'No permission.', ephemeral: true });
   const sub = interaction.options.getSubcommand();
-  if (sub === 'test') return testWhitelistAdd(interaction, interaction.options.getInteger('count') || 3);
-  if (sub === 'compare') return testWhitelistCompare(interaction);
+  if (sub === whitelistSubcommand('test', 'test')) return testWhitelistAdd(interaction, interaction.options.getInteger('count') || 3);
+  if (sub === whitelistSubcommand('compare', 'compare')) return testWhitelistCompare(interaction);
   const nick = String(interaction.options.getString('nick') || '').trim();
   if (!isValidMinecraftNick(nick, config.minecraft?.nickname_pattern)) return interaction.reply({ content: 'Invalid Minecraft nickname.', ephemeral: true });
   await interaction.deferReply({ ephemeral: true });
-  const result = sub === 'remove' ? await executeWhitelistRemove(nick) : await runWhitelistTest(nick);
-  const ok = Boolean(sub === 'remove' ? result.success : result.ok);
+  const result = sub === whitelistSubcommand('remove', 'remove') ? await executeWhitelistRemove(nick) : await runWhitelistTest(nick);
+  const ok = Boolean(sub === whitelistSubcommand('remove', 'remove') ? result.success : result.ok);
   return interaction.editReply({ content: (ok ? 'Success: ' : 'Failed: ') + nick + '. ' + (result.response || result.error || 'No RCON response') });
 }
 async function registerZwlSlash() {
@@ -1587,15 +1641,20 @@ async function registerZwlSlash() {
     required: true,
     max_length: 16
   };
+  const addSubcommand = whitelistSubcommand('add', 'add');
+  const removeSubcommand = whitelistSubcommand('remove', 'remove');
+  const testSubcommand = whitelistSubcommand('test', 'test');
+  const compareSubcommand = whitelistSubcommand('compare', 'compare');
+  const whitelistName = commandName('slash', 'whitelist', 'zwl');
   const payload = {
-    name: 'zwl',
+    name: whitelistName,
     description: 'Управление вайтлистом сервера (только администраторы)',
     options: [
-      { type: ApplicationCommandOptionType.Subcommand, name: 'add', description: 'Добавить ник в вайтлист', options: [nickOption] },
-      { type: ApplicationCommandOptionType.Subcommand, name: 'remove', description: 'Удалить ник из вайтлиста', options: [nickOption] },
+      { type: ApplicationCommandOptionType.Subcommand, name: addSubcommand, description: 'Добавить ник в вайтлист', options: [nickOption] },
+      { type: ApplicationCommandOptionType.Subcommand, name: removeSubcommand, description: 'Удалить ник из вайтлиста', options: [nickOption] },
       {
         type: ApplicationCommandOptionType.Subcommand,
-        name: 'test',
+        name: testSubcommand,
         description: 'Добавить тестовые ники Test1..TestN',
         options: [{
           type: ApplicationCommandOptionType.Integer,
@@ -1606,18 +1665,18 @@ async function registerZwlSlash() {
           max_value: 5
         }]
       },
-      { type: ApplicationCommandOptionType.Subcommand, name: 'compare', description: 'Сравнить zwl add и whitelist add' }
+      { type: ApplicationCommandOptionType.Subcommand, name: compareSubcommand, description: 'Сравнить команды добавления' }
     ]
   };
   try {
     const guild = await client.guilds.fetch(guildId);
     const existing = await guild.commands.fetch();
-    const command = existing.find(c => c.name === 'zwl');
+    const command = existing.find(c => c.name === whitelistName);
     if (command) await command.edit(payload);
     else await guild.commands.create(payload);
-    console.log('[zwl] Slash-команда /zwl зарегистрирована.');
+    console.log(`[${whitelistName}] Slash-команда /${whitelistName} зарегистрирована.`);
   } catch (e) {
-    console.warn(`[zwl] Не удалось зарегистрировать slash-команду /zwl: ${e.message}`);
+    console.warn(`[${whitelistName}] Не удалось зарегистрировать slash-команду /${whitelistName}: ${e.message}`);
   }
 }
 
@@ -1653,7 +1712,16 @@ async function processMemberAccessRoles(member, previous = null) {
     await notifyRoleAdmins(current, 'gained', gained.map(id => current.guild.roles.cache.get(id)?.name || id));
     if (config.flow?.auto_dm_on_role !== false && !getPassStatus(current.id) && !hasActiveRequest(current.id)) await startNicknameFlow(current.id, gained.map(id => types[id]).find(v => v === 'free') || 'paid', 'role');
   }
-  if (lost.length && !accessRoles.some(id => current.roles.cache.has(id))) await notifyRoleAdmins(current, 'lost', lost.map(id => current.guild.roles.cache.get(id)?.name || id));
+  if (lost.length && !accessRoles.some(id => current.roles.cache.has(id))) {
+    let removal = null;
+    try {
+      removal = await revokeMemberAccess(current.id);
+    } catch (e) {
+      removal = { success: false, error: e.message || 'remove_failed' };
+      console.error(`[role removal] ${current.id}:`, e);
+    }
+    await notifyRoleAdmins(current, 'lost', lost.map(id => current.guild.roles.cache.get(id)?.name || id), removal);
+  }
 }
 client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
   try {
@@ -1672,9 +1740,9 @@ client.on(Events.MessageCreate, async message => {
     if (message.author.bot) return;
     const content = message.content.trim().toLowerCase();
     const prefix = config.bot?.prefix || '!';
-    const rulesAliases = [config.bot?.rules_command || 'правила', ...(config.rules?.aliases || [])].map(a => `${prefix}${String(a).toLowerCase()}`);
+    const rulesAliases = [config.commands?.prefix?.rules || 'правила', ...(config.rules?.aliases || [])].map(a => `${prefix}${String(a).toLowerCase()}`);
     if (message.guild && rulesAliases.includes(content)) return await sendRules(message);
-    if (message.guild && content === `${prefix}${config.bot?.panel_command || 'панель'}`) return await showPanelLegacy(message);
+    if (message.guild && content === `${prefix}${commandName('prefix', 'panel', 'панель')}`) return await showPanelLegacy(message);
     if (!message.guild) await handleNicknameMessage(message);
   } catch (e) { console.error('[message]', e); }
 });
@@ -1682,8 +1750,8 @@ client.on(Events.InteractionCreate, async interaction => {
   try {
     // ---- Слеш-команды ----
     if (interaction.isChatInputCommand()) {
-      if (interaction.commandName === 'правила') return await handleRulesSlash(interaction);
-      if (interaction.commandName === 'zwl') return await handleZwlSlash(interaction);
+      if (interaction.commandName === commandName('slash', 'rules', 'правила')) return await handleRulesSlash(interaction);
+      if (interaction.commandName === commandName('slash', 'whitelist', 'zwl')) return await handleZwlSlash(interaction);
       if (interaction.commandName === panelCommandName()) return await handlePanelSlash(interaction);
     }
 
